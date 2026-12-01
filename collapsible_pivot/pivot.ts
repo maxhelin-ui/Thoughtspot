@@ -466,6 +466,18 @@ document.addEventListener('mouseup', () => {
     onWidthCommit?.();
 });
 
+// Small transient message so a change's fate (saved / not saved) is visible
+// instead of silent.
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+function showToast(msg: string) {
+    let el = document.getElementById('pivotToast');
+    if (!el) { el = document.createElement('div'); el.id = 'pivotToast'; document.body.appendChild(el); }
+    el.textContent = msg;
+    el.className = 'show';
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el!.className = ''; }, 3500);
+}
+
 // ---------- in-place rename ----------
 
 // Double-click a header's name to edit it right there. Enter/blur saves,
@@ -1179,23 +1191,37 @@ function render(ctx: CustomChartContext) {
     applyWidths();
     applyWidthsLive = applyWidths;
     // Persist only when a drag ends, so we don't spam the host mid-gesture.
-    const commitWidths = (force = false) => {
-        // Viewing a liveboard: the drag still applies locally for this session,
-        // it just never reaches visualProps.
-        if (!widthsArePersistable()) return;
+    const commitWidths = (force = false, announce = false) => {
+        const lb = globalAppConfig?.appOptions?.isLiveboardContext;
+        // Viewing a liveboard: the change still applies locally for this
+        // session, it just never reaches visualProps.
+        if (!widthsArePersistable()) {
+            console.log('[Collapsible Pivot] not saving (liveboard context)', { isLiveboardContext: lb });
+            if (announce) showToast('Not saved — this looks like a liveboard view. Changes only last until reload.');
+            return;
+        }
         const canonical = canonicalState(columnWidths, columnLabels);
         if (!force && canonical === lastPersistedWidths) return; // nothing new to send
         try {
             const next = { ...readClientState(visualProps), widths: { ...columnWidths }, labels: cleanLabels(columnLabels) };
-            ctx.emitEvent(ChartToTSEvent.UpdateVisualProps, {
+            const res: any = ctx.emitEvent(ChartToTSEvent.UpdateVisualProps, {
                 visualProps: { ...(visualProps as any), clientState: JSON.stringify(next) },
             } as any);
             lastPersistedWidths = canonical;
+            console.log('[Collapsible Pivot] sent UpdateVisualProps', { isLiveboardContext: lb, state: next });
+            if (announce) {
+                Promise.resolve(res)
+                    .then(() => showToast('Saved to the chart — press Save on the answer to keep it.'))
+                    .catch((err: any) => showToast(`Could not save: ${err?.message ?? err}`));
+            }
         } catch (e) {
             console.error('[Collapsible Pivot] could not persist column widths', e);
+            if (announce) showToast('Could not save — see console.');
         }
     };
-    onWidthCommit = commitWidths;
+    // User gestures (drag end, rename) announce the outcome; the silent
+    // self-heal path calls commitWidths(true) directly.
+    onWidthCommit = () => commitWidths(false, true);
 
     // Self-heal: anything that rewrites visualProps without carrying our
     // clientState through (a settings change, say) silently drops the saved

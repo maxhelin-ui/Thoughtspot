@@ -176,6 +176,13 @@
                sortable header. Active = solid/dark; .asc flips it to point up
                (a CSS rotate, not a different glyph, so it stays pixel-aligned
                with the idle state). */
+            #pivotToast {
+                position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+                max-width: 80%; padding: 7px 12px; border-radius: 8px;
+                background: #1A1F2C; color: #fff; font-size: 12px;
+                opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 50;
+            }
+            #pivotToast.show { opacity: 0.94; }
             input.rename-input {
                 font: inherit;
                 font-weight: 600;
