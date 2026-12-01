@@ -92,18 +92,36 @@ const columnWidths: Record<string, number> = {};
 // Canonical form of what we last handed the host, so a normal commit can skip
 // a no-op emit. NOTE: this records what we SENT, not what the host kept — so
 // the self-heal path must be able to bypass it (see `force`).
-let lastPersistedWidths = '';
+let lastPersistedWidths = ''; // canonical widths+labels
 // Guards the self-heal against a host that never echoes our state back: we
 // re-assert once per distinct (host state, local state) pair, never in a loop.
 let lastReassertKey = '';
 
-function canonicalWidths(w: Record<string, number>): string {
-    return JSON.stringify(Object.keys(w).sort().map(k => [k, w[k]]));
+// User-renamed column headers, edited in place (double-click a header). Keyed
+// `row:<columnId>` for row-label columns and `m:<columnId>` for measures, so a
+// rename applies everywhere that column appears. '' is a local tombstone
+// meaning "reset to the original name" (so a host copy can't resurrect it).
+// Lives in clientState next to the widths and follows the same contract:
+// saved only while setting the chart up, local-only on a liveboard.
+const columnLabels: Record<string, string> = {};
+
+function cleanLabels(l: Record<string, string>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const k of Object.keys(l)) if (l[k]) out[k] = l[k];
+    return out;
+}
+
+function canonicalState(w: Record<string, number>, l: Record<string, string>): string {
+    const lc = cleanLabels(l);
+    return JSON.stringify([
+        Object.keys(w).sort().map(k => [k, w[k]]),
+        Object.keys(lc).sort().map(k => [k, lc[k]]),
+    ]);
 }
 
 const MIN_COL_PX = 48;
 
-type ClientState = { widths?: Record<string, number> };
+type ClientState = { widths?: Record<string, number>; labels?: Record<string, string> };
 
 function readClientState(vp: VisualProps): ClientState {
     try {
@@ -333,7 +351,7 @@ let dragState: { key: string; startX: number; startW: number } | null = null;
 // A drag ending on a group header fires a click on that header afterwards;
 // without this the resize would also collapse/expand the group.
 let suppressToggleUntil = 0;
-let onWidthCommit: (() => void) | null = null;
+let onWidthCommit: (() => void) | null = null; // persists widths AND labels
 let applyWidthsLive: (() => void) | null = null;
 
 // A 1px-tall spacer kept at the end of #tableWrap. Pinned to the table's
@@ -448,6 +466,50 @@ document.addEventListener('mouseup', () => {
     onWidthCommit?.();
 });
 
+// ---------- in-place rename ----------
+
+// Double-click a header's name to edit it right there. Enter/blur saves,
+// Escape cancels, and clearing the box (or typing the original name) resets
+// to the original. Applies to row-label and measure headers; group names are
+// still set in the settings panel.
+function startRename(
+    lbl: HTMLElement,
+    key: string,
+    original: string,
+    rerender: () => void,
+) {
+    const current = columnLabels[key] || original;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = current;
+    input.className = 'rename-input';
+    input.style.width = `${Math.max(70, Math.ceil(lbl.getBoundingClientRect().width) + 24)}px`;
+    let done = false;
+    const finish = (save: boolean) => {
+        if (done) return;
+        done = true;
+        if (save) {
+            const v = input.value.trim();
+            if (!v || v === original) columnLabels[key] = '';
+            else columnLabels[key] = v;
+            onWidthCommit?.();
+        }
+        rerender();
+    };
+    input.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    };
+    input.onblur = () => finish(true);
+    input.onclick = (e) => e.stopPropagation();
+    input.onmousedown = (e) => e.stopPropagation();
+    input.ondblclick = (e) => e.stopPropagation();
+    lbl.replaceChildren(input);
+    input.focus();
+    input.select();
+}
+
 // ---------- messages ----------
 
 function showMessage(text: string) {
@@ -503,15 +565,23 @@ function render(ctx: CustomChartContext) {
     // width the user just dragged always wins over the host's older copy).
     // Done on EVERY render, not once: widths saved in another session can
     // arrive on a later ChartModelUpdate.
-    const hostWidths = readClientState(visualProps).widths ?? {};
+    const hostState = readClientState(visualProps);
+    const hostWidths = hostState.widths ?? {};
     for (const [k, v] of Object.entries(hostWidths)) {
         if (typeof v === 'number' && isFinite(v) && !(k in columnWidths)) columnWidths[k] = v;
     }
+    const hostLabels = hostState.labels ?? {};
+    for (const [k, v] of Object.entries(hostLabels)) {
+        if (typeof v === 'string' && v && !(k in columnLabels)) columnLabels[k] = v;
+    }
 
     const measureLabel = (c: Col) => {
+        const renamed = columnLabels[`m:${c.id}`];
+        if (renamed) return renamed;
         const raw = (visualProps[`measureLabel_${c.id}`] ?? '').toString().trim();
         return raw || c.name;
     };
+    const rowLabel = (c: Col) => columnLabels[`row:${c.id}`] || c.name;
     const measureIsPercent = (c: Col) => {
         const override = visualProps[`measureAsPercent_${c.id}`];
         if (typeof override === 'boolean') return override;
@@ -849,7 +919,9 @@ function render(ctx: CustomChartContext) {
         wrapEl.className = 'grp';
         const lbl = document.createElement('span');
         lbl.className = 'grp-label';
-        lbl.textContent = rc.name;
+        lbl.textContent = rowLabel(rc);
+        lbl.title = 'Double-click to rename';
+        lbl.ondblclick = (e) => { e.stopPropagation(); startRename(lbl, `row:${rc.id}`, rc.name, () => render(ctx)); };
         wrapEl.appendChild(lbl);
         addSortHandle(wrapEl, `row:${rc.id}`, () => render(ctx));
         th.appendChild(wrapEl);
@@ -884,6 +956,15 @@ function render(ctx: CustomChartContext) {
             lbl.className = 'grp-label';
             lbl.textContent = node.label;
             wrapEl.appendChild(lbl);
+            // Only when this header really shows the measure's name — with one
+            // measure and an attribute leaf level the leaf shows an attribute value.
+            if (isLeafRow && node.measureId && node.key.split(SEP).pop() === `m:${node.measureId}`) {
+                const mc = measureColumns.find(m => m.id === node.measureId);
+                if (mc) {
+                    lbl.title = 'Double-click to rename';
+                    lbl.ondblclick = (e) => { e.stopPropagation(); startRename(lbl, `m:${mc.id}`, mc.name, () => render(ctx)); };
+                }
+            }
 
             // Expand/collapse control sits AFTER the group name: "+" means
             // there's more hidden behind this column, "−" collapses it back.
@@ -1102,10 +1183,10 @@ function render(ctx: CustomChartContext) {
         // Viewing a liveboard: the drag still applies locally for this session,
         // it just never reaches visualProps.
         if (!widthsArePersistable()) return;
-        const canonical = canonicalWidths(columnWidths);
+        const canonical = canonicalState(columnWidths, columnLabels);
         if (!force && canonical === lastPersistedWidths) return; // nothing new to send
         try {
-            const next = { ...readClientState(visualProps), widths: { ...columnWidths } };
+            const next = { ...readClientState(visualProps), widths: { ...columnWidths }, labels: cleanLabels(columnLabels) };
             ctx.emitEvent(ChartToTSEvent.UpdateVisualProps, {
                 visualProps: { ...(visualProps as any), clientState: JSON.stringify(next) },
             } as any);
@@ -1121,9 +1202,10 @@ function render(ctx: CustomChartContext) {
     // widths. If the host's copy no longer matches what we hold locally,
     // push ours back. The canonical-string guard in commitWidths means this
     // emits at most once per actual difference, so it can't loop.
-    if (widthsArePersistable() && Object.keys(columnWidths).length) {
-        const hostCanon = canonicalWidths(hostWidths);
-        const localCanon = canonicalWidths(columnWidths);
+    if (widthsArePersistable()
+        && (Object.keys(columnWidths).length || Object.keys(cleanLabels(columnLabels)).length)) {
+        const hostCanon = canonicalState(hostWidths, hostLabels);
+        const localCanon = canonicalState(columnWidths, columnLabels);
         if (hostCanon !== localCanon) {
             const key = `${hostCanon}|${localCanon}`;
             if (key !== lastReassertKey) {
