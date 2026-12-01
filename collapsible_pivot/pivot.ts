@@ -136,17 +136,14 @@ function readClientState(vp: VisualProps): ClientState {
 
 let globalAppConfig: any = null;
 
-// Column widths are only WRITTEN BACK while the chart is being set up, not
-// while someone is just looking at a liveboard. A viewer can still drag
-// columns around — it just isn't saved, so a reload returns to whatever the
-// last proper edit left behind. Same contract as the sort arrows.
-//
-// `isLiveboardContext` is the only mode signal the SDK exposes (there's no
-// explicit edit/view flag), so "on a liveboard tile" stands in for "viewing".
-// Unknown/absent config is treated as EDITABLE: a chart set up outside a
-// liveboard must still be able to save its widths.
+// Widths and renames are always handed to the host via UpdateVisualProps.
+// An earlier version skipped this on liveboards (`isLiveboardContext`), but that
+// flag was never verified against what ThoughtSpot reports while editing a viz
+// from a liveboard — if it reads true there, the guard silently blocks every
+// save. Whether a viewer's change sticks is the host's call (a viewer has no
+// way to save the answer), so the chart no longer second-guesses it.
 function widthsArePersistable(): boolean {
-    return globalAppConfig?.appOptions?.isLiveboardContext !== true;
+    return true;
 }
 
 // ---------- formatting ----------
