@@ -587,9 +587,6 @@ function render(ctx: CustomChartContext) {
         const rawCs = (visualProps as any)?.clientState;
         const nL = Object.keys(hostLabels).length, nW = Object.keys(hostWidths).length;
         console.log('[Collapsible Pivot] loaded clientState from host', { type: typeof rawCs, raw: rawCs });
-        showToast(rawCs
-            ? `Loaded saved state: ${nL} rename(s), ${nW} width(s)`
-            : 'No saved renames/widths came back from ThoughtSpot');
     }
     for (const [k, v] of Object.entries(hostLabels)) {
         if (typeof v === 'string' && v && !(k in columnLabels)) columnLabels[k] = v;
