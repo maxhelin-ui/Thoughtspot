@@ -104,6 +104,7 @@ let lastReassertKey = '';
 // Lives in clientState next to the widths and follows the same contract:
 // saved only while setting the chart up, local-only on a liveboard.
 const columnLabels: Record<string, string> = {};
+let loadReported = false;
 
 function cleanLabels(l: Record<string, string>): Record<string, string> {
     const out: Record<string, string> = {};
@@ -580,6 +581,16 @@ function render(ctx: CustomChartContext) {
         if (typeof v === 'number' && isFinite(v) && !(k in columnWidths)) columnWidths[k] = v;
     }
     const hostLabels = hostState.labels ?? {};
+    // One-time diagnostic on load: did the host hand our saved state back?
+    if (!loadReported) {
+        loadReported = true;
+        const rawCs = (visualProps as any)?.clientState;
+        const nL = Object.keys(hostLabels).length, nW = Object.keys(hostWidths).length;
+        console.log('[Collapsible Pivot] loaded clientState from host', { type: typeof rawCs, raw: rawCs });
+        showToast(rawCs
+            ? `Loaded saved state: ${nL} rename(s), ${nW} width(s)`
+            : 'No saved renames/widths came back from ThoughtSpot');
+    }
     for (const [k, v] of Object.entries(hostLabels)) {
         if (typeof v === 'string' && v && !(k in columnLabels)) columnLabels[k] = v;
     }
